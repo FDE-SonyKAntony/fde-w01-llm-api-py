@@ -58,6 +58,9 @@ def create_app(settings: Settings | None = None, *, clock: Clock = time.monotoni
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
         await engine.dispose()
+        redis_client = getattr(app.state, "redis", None)
+        if redis_client is not None:
+            await redis_client.aclose()
 
     app = FastAPI(title="fde-w01-api", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
@@ -71,6 +74,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock = time.monotoni
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.rate_limiter = stores.rate_limiter
+    app.state.redis = stores.client
     app.state.idempotency = stores.idempotency
     app.state.usage_report_service = UsageReportService(session_factory)
     app.state.extract_service = ExtractService(settings, provider, stores.cache, usage)
