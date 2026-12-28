@@ -33,6 +33,24 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name.upper(), raising=False)
 
 
+class FakeClock:
+    """Injectable time source: rate-limit refill and cache TTL tests never sleep."""
+
+    def __init__(self, now: float = 1000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
 @pytest.fixture
 def make_settings(tmp_path: Path) -> Callable[..., Settings]:
     def _make(**overrides: object) -> Settings:
@@ -90,9 +108,9 @@ async def client(make_settings: Callable[..., Settings]) -> AsyncIterator[httpx.
 
 
 @pytest.fixture
-async def seeded_app(migrated_settings: Settings) -> AsyncIterator[FastAPI]:
+async def seeded_app(migrated_settings: Settings, clock: FakeClock) -> AsyncIterator[FastAPI]:
     """Full app on a migrated temp DB with alice / viewer / admin seeded + the /_probe routes."""
-    app = create_app(migrated_settings)
+    app = create_app(migrated_settings, clock=clock)
     await seed_users(app.state.session_factory, migrated_settings)
     app.include_router(probe_router)
     yield app

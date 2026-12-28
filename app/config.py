@@ -10,7 +10,7 @@ Safety rule (M1 decision): placeholder secrets such as ``change-me`` are tolerat
 from functools import lru_cache
 from typing import Literal, Self
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PLACEHOLDER_PREFIX = "change-me"
@@ -53,8 +53,8 @@ class Settings(BaseSettings):
     redis_url: str | None = None
 
     # --- Policies ---
-    rate_limit_capacity: int = 20
-    rate_limit_refill_per_minute: float = 20
+    rate_limit_capacity: int = Field(default=20, ge=1)
+    rate_limit_refill_per_minute: float = Field(default=20, gt=0)
     cache_ttl_seconds: int = 3600
     idempotency_ttl_seconds: int = 86400
 

@@ -5,22 +5,47 @@ temporary database and the mock provider. Heavy objects (provider, engine) are c
 and shared through `app.state`; nothing connects to the database until the first query.
 """
 
+import logging
+import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import auth, health
+from app.api import auth, chat, health
 from app.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.request_id import RequestIdMiddleware, configure_logging
 from app.db.session import make_engine, make_session_factory
 from app.llm.factory import create_provider
+from app.services.chat import ChatService
+from app.services.completion import CompletionService
+from app.services.usage import UsageService
+from app.store.factory import create_stores
+from app.store.memory import Clock
+
+logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def _warn_if_memory_store_with_many_workers(settings: Settings) -> None:
+    """ADR-0005 hard rule: STORE_BACKEND=memory is per process, so run ONE worker."""
+    try:
+        workers = int(os.environ.get("WEB_CONCURRENCY", "1") or 1)
+    except ValueError:
+        return
+    if settings.store_backend == "memory" and workers > 1:
+        logger.warning(
+            "STORE_BACKEND=memory with WEB_CONCURRENCY=%d: every worker has its own rate-limit "
+            "buckets and cache. Use STORE_BACKEND=redis or run a single worker.",
+            workers,
+        )
+
+
+def create_app(settings: Settings | None = None, *, clock: Clock = time.monotonic) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
+    _warn_if_memory_store_with_many_workers(settings)
 
     engine = make_engine(settings.database_url)
 
@@ -31,15 +56,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="fde-w01-api", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
-    app.state.provider = create_provider(settings)
+    provider = create_provider(settings)
+    session_factory = make_session_factory(engine)
+    stores = create_stores(settings, clock)
+    completions = CompletionService(settings, provider, stores.cache, UsageService(session_factory))
+
+    app.state.provider = provider
     app.state.engine = engine
-    app.state.session_factory = make_session_factory(engine)
+    app.state.session_factory = session_factory
+    app.state.rate_limiter = stores.rate_limiter
+    app.state.chat_service = ChatService(completions)
 
     app.add_middleware(RequestIdMiddleware)
     install_error_handlers(app)
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(chat.router)
     return app
 
 

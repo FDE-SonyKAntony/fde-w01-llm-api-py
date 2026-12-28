@@ -14,3 +14,14 @@ async def login(api: httpx.AsyncClient, username: str) -> str:
 
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+async def post_chat(
+    api: httpx.AsyncClient,
+    token: str,
+    prompt: str = "What is a token bucket? One sentence.",
+    temperature: float = 0.0,
+) -> httpx.Response:
+    return await api.post(
+        "/chat", json={"prompt": prompt, "temperature": temperature}, headers=bearer(token)
+    )

@@ -39,6 +39,8 @@ class MockProvider:
         self._delay = stream_delay_ms / 1000
         self._sleep = sleep
         self._failures_left = 0
+        self.generate_calls = 0  # tests assert on these: 'rejected/cached => no LLM call'
+        self.stream_calls = 0
 
     def fail_next(self, times: int = 1) -> None:
         """Script the next `times` calls to raise ProviderError."""
@@ -76,6 +78,7 @@ class MockProvider:
         self, messages: list[Message], *, temperature: float, system: str | None = None
     ) -> LLMResult:
         started = time.perf_counter()
+        self.generate_calls += 1
         self._maybe_fail()
         text = self._reply(messages)
         return LLMResult(
@@ -88,6 +91,7 @@ class MockProvider:
     async def stream(
         self, messages: list[Message], *, temperature: float, system: str | None = None
     ) -> AsyncIterator[LLMChunk]:
+        self.stream_calls += 1
         self._maybe_fail()
         text = self._reply(messages)
         for piece in CHUNK.findall(text):
