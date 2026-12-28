@@ -16,7 +16,7 @@ from app.config import Settings
 from app.core import security
 from app.db.seed import seed_users
 from app.db.session import make_engine, make_session_factory
-from app.main import create_app
+from app.factory import create_app
 from tests.probe import router as probe_router
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,6 +65,7 @@ def make_settings(tmp_path: Path) -> Callable[..., Settings]:
     def _make(**overrides: object) -> Settings:
         values: dict[str, object] = {
             "app_env": "dev",
+            "ui_enabled": False,
             "database_url": f"sqlite+aiosqlite:///{(tmp_path / 'test.db').as_posix()}",
             "llm_provider": "mock",
             "mock_stream_delay_ms": 0,

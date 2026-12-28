@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     app_port: int = 8000
     api_base_url: str = "http://127.0.0.1:8000"  # where the NiceGUI console calls the API
     log_level: str = "INFO"
+    ui_enabled: bool = True  # mount the NiceGUI test console at / (tests turn it off)
 
     # --- LLM ---
     llm_provider: Literal["mock", "gemini"] = "mock"

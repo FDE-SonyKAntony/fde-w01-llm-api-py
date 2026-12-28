@@ -22,6 +22,7 @@ from app.core.security import decode_access_token
 from app.services.chat import ChatService
 from app.services.conversations import ConversationService
 from app.services.extract import ExtractService
+from app.services.usage_report import UsageReportService
 from app.store.base import IdempotencyStore, RateLimiter
 
 # auto_error=False: FastAPI's built-in 403 for a missing header would break our error contract.
@@ -94,6 +95,10 @@ def get_conversation_service(request: Request) -> ConversationService:
 
 def get_extract_service(request: Request) -> ExtractService:
     return request.app.state.extract_service
+
+
+def get_usage_report_service(request: Request) -> UsageReportService:
+    return request.app.state.usage_report_service
 
 
 def get_idempotency_store(request: Request) -> IdempotencyStore:

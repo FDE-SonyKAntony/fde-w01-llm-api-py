@@ -14,8 +14,8 @@ from sqlalchemy import select
 from app.config import Settings
 from app.db.models import Message, UsageEvent
 from app.db.seed import seed_users
+from app.factory import create_app
 from app.llm.mock import MockProvider
-from app.main import create_app
 from tests.conftest import alembic_config
 from tests.helpers import bearer, create_conversation, login, parse_sse, send_message
 
