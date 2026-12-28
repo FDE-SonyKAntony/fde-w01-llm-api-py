@@ -189,6 +189,10 @@ class Console:
             self.storage["username"] = self.user_select.value
             self.login_status.set_text(f"✓ {self.user_select.value}: {result.body['scope']}")
             self.login_status.style("color:#4ade80")
+            # A conversation belongs to ONE user: never carry the previous user's selection over
+            # (the API would answer 404, by design, to avoid confirming it exists).
+            self.conversation_select.set_value(None)
+            self.reply_area.set_text("")
             await self.refresh_conversations()
         else:
             self.storage.pop("token", None)

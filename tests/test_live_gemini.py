@@ -6,10 +6,9 @@ They spend a few free-tier tokens. Run them before a demo to confirm the key, th
 all three extraction methods still work (model names and structured-output support do change).
 """
 
-import os
-
 import pytest
 
+from app.config import Settings
 from app.llm.base import Message, MethodNotSupported
 from app.llm.gemini import GeminiProvider, make_client
 from app.samples import SAMPLE_INVOICE_DATA, SAMPLE_INVOICE_TEXT
@@ -17,18 +16,18 @@ from app.schemas.extract import Invoice
 from app.services.extract import _validate
 from app.services.extract_prompts import instructions_for
 
+SETTINGS = Settings()  # reads .env (or the environment), like the app does
+
 pytestmark = [
     pytest.mark.live,
-    pytest.mark.skipif(not os.environ.get("GEMINI_API_KEY"), reason="GEMINI_API_KEY not set"),
+    pytest.mark.skipif(not SETTINGS.gemini_api_key, reason="GEMINI_API_KEY not set"),
 ]
 
 
 @pytest.fixture
 def provider() -> GeminiProvider:
-    return GeminiProvider(
-        make_client(os.environ["GEMINI_API_KEY"]),
-        os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-    )
+    assert SETTINGS.gemini_api_key
+    return GeminiProvider(make_client(SETTINGS.gemini_api_key), SETTINGS.gemini_model)
 
 
 async def test_generate(provider: GeminiProvider) -> None:
