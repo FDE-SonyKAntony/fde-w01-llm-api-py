@@ -20,6 +20,7 @@ from app.config import Settings
 from app.core.errors import ApiError
 from app.core.security import decode_access_token
 from app.services.chat import ChatService
+from app.services.conversations import ConversationService
 from app.store.base import RateLimiter
 
 # auto_error=False: FastAPI's built-in 403 for a missing header would break our error contract.
@@ -86,7 +87,12 @@ def get_chat_service(request: Request) -> ChatService:
     return request.app.state.chat_service
 
 
+def get_conversation_service(request: Request) -> ConversationService:
+    return request.app.state.conversation_service
+
+
 async def rate_limit(
+    request: Request,
     response: Response,
     user: AuthUser = Depends(current_user),
     limiter: RateLimiter = Depends(get_rate_limiter),
@@ -110,3 +116,6 @@ async def rate_limit(
             headers={**headers, "Retry-After": str(result.retry_after)},
         )
     response.headers.update(headers)
+    # FastAPI merges `response.headers` only when the route returns a plain model. A route that
+    # returns its own Response (an SSE stream, a replayed JSON body) must add these itself.
+    request.state.ratelimit_headers = headers

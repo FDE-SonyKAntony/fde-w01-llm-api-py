@@ -13,14 +13,16 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import auth, chat, health
+from app.api import auth, chat, conversations, health
 from app.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.request_id import RequestIdMiddleware, configure_logging
+from app.db.repositories import ConversationRepository
 from app.db.session import make_engine, make_session_factory
 from app.llm.factory import create_provider
 from app.services.chat import ChatService
 from app.services.completion import CompletionService
+from app.services.conversations import ConversationService
 from app.services.usage import UsageService
 from app.store.factory import create_stores
 from app.store.memory import Clock
@@ -59,13 +61,17 @@ def create_app(settings: Settings | None = None, *, clock: Clock = time.monotoni
     provider = create_provider(settings)
     session_factory = make_session_factory(engine)
     stores = create_stores(settings, clock)
-    completions = CompletionService(settings, provider, stores.cache, UsageService(session_factory))
+    usage = UsageService(session_factory)
+    completions = CompletionService(settings, provider, stores.cache, usage)
 
     app.state.provider = provider
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.rate_limiter = stores.rate_limiter
     app.state.chat_service = ChatService(completions)
+    app.state.conversation_service = ConversationService(
+        settings, provider, ConversationRepository(session_factory), completions, usage
+    )
 
     app.add_middleware(RequestIdMiddleware)
     install_error_handlers(app)
@@ -73,6 +79,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock = time.monotoni
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(chat.router)
+    app.include_router(conversations.router)
     return app
 
 

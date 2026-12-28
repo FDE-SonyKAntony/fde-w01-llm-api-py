@@ -25,3 +25,42 @@ async def post_chat(
     return await api.post(
         "/chat", json={"prompt": prompt, "temperature": temperature}, headers=bearer(token)
     )
+
+
+async def create_conversation(api: httpx.AsyncClient, token: str, title: str | None = None) -> dict:  # type: ignore[type-arg]
+    response = await api.post("/conversations", json={"title": title}, headers=bearer(token))
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def send_message(
+    api: httpx.AsyncClient,
+    token: str,
+    conversation_id: str,
+    content: str,
+    *,
+    temperature: float = 0.7,
+    stream: bool = False,
+) -> httpx.Response:
+    return await api.post(
+        f"/conversations/{conversation_id}/messages",
+        json={"content": content, "temperature": temperature, "stream": stream},
+        headers=bearer(token),
+    )
+
+
+def parse_sse(raw: str) -> list[tuple[str, dict]]:  # type: ignore[type-arg]
+    """Parse a text/event-stream body into [(event, json_data)], ignoring `: ping` comments."""
+    import json
+
+    events = []
+    for block in raw.replace("\r\n", "\n").split("\n\n"):
+        name, data = None, None
+        for line in block.split("\n"):
+            if line.startswith("event:"):
+                name = line.removeprefix("event:").strip()
+            elif line.startswith("data:"):
+                data = line.removeprefix("data:").strip()
+        if name and data is not None:
+            events.append((name, json.loads(data)))
+    return events
