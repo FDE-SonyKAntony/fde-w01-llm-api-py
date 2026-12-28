@@ -8,15 +8,24 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
+from pwdlib import PasswordHash
+from pwdlib.hashers.argon2 import Argon2Hasher
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.config import Settings
+from app.core import security
 from app.db.seed import seed_users
 from app.db.session import make_engine, make_session_factory
 from app.main import create_app
 from tests.probe import router as probe_router
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# TESTS ONLY: Argon2 at production strength costs ~0.3 s per login and the suite logs in hundreds
+# of times. Weaker parameters keep every behaviour identical (the hash still encodes its params,
+# so verification, "$argon2" format and timing-defence tests are unaffected) but ~20x faster.
+# The real app keeps `PasswordHash.recommended()` in app/core/security.py.
+security._hasher = PasswordHash((Argon2Hasher(time_cost=1, memory_cost=1024, parallelism=1),))
 
 STRONG_SECRET = "s" * 48
 TEST_PASSWORDS = {

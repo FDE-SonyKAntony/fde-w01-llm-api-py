@@ -11,13 +11,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from app.store.base import RateLimitResult
+from app.store.base import IdempotencyBegin, RateLimitResult
 
 Clock = Callable[[], float]
 
 _EPSILON = 1e-9  # float refill arithmetic: 3 s * (20/60) must count as a whole token
 _IDLE_BUCKET_SECONDS = 3600  # architecture §5.1: idle buckets expire after 1 h
 _PURGE_THRESHOLD = 1000
+IN_PROGRESS_TTL_SECONDS = 120  # a crashed request must not block its key for 24 h
 
 
 class MemoryRateLimiter:
@@ -84,3 +85,46 @@ class MemoryResponseCache:
         if key not in self._entries and len(self._entries) >= self._max_entries:
             self._entries.pop(next(iter(self._entries)))  # evict the oldest insertion
         self._entries[key] = (self._clock() + ttl_seconds, value)
+
+
+class MemoryIdempotencyStore:
+    """`begin` has no `await` between check and claim, so it is atomic on one event loop
+    (Redis needs `SET NX`). Records expire so the store cannot grow without bound."""
+
+    def __init__(self, clock: Clock = time.monotonic) -> None:
+        self._clock = clock
+        self._entries: dict[str, tuple[float, dict[str, Any]]] = {}  # key -> (expires_at, record)
+
+    def _live(self, key: str) -> dict[str, Any] | None:
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        if self._clock() >= entry[0]:
+            del self._entries[key]
+            return None
+        return entry[1]
+
+    async def begin(self, key: str, request_hash: str) -> IdempotencyBegin:
+        record = self._live(key)
+        if record is None:
+            self._entries[key] = (
+                self._clock() + IN_PROGRESS_TTL_SECONDS,
+                {"state": "in_progress", "request_hash": request_hash},
+            )
+            return IdempotencyBegin("new")
+        if record["request_hash"] != request_hash:
+            return IdempotencyBegin("mismatch")
+        if record["state"] == "in_progress":
+            return IdempotencyBegin("in_progress")
+        return IdempotencyBegin("replay", record)
+
+    async def complete(self, key: str, record: dict[str, Any], ttl_seconds: int) -> None:
+        current = self._live(key)
+        request_hash = current["request_hash"] if current else ""
+        self._entries[key] = (
+            self._clock() + ttl_seconds,
+            {**record, "state": "completed", "request_hash": request_hash},
+        )
+
+    async def abort(self, key: str) -> None:
+        self._entries.pop(key, None)

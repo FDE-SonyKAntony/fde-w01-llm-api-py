@@ -21,7 +21,8 @@ from app.core.errors import ApiError
 from app.core.security import decode_access_token
 from app.services.chat import ChatService
 from app.services.conversations import ConversationService
-from app.store.base import RateLimiter
+from app.services.extract import ExtractService
+from app.store.base import IdempotencyStore, RateLimiter
 
 # auto_error=False: FastAPI's built-in 403 for a missing header would break our error contract.
 bearer_scheme = HTTPBearer(auto_error=False, description="JWT from POST /auth/token")
@@ -89,6 +90,14 @@ def get_chat_service(request: Request) -> ChatService:
 
 def get_conversation_service(request: Request) -> ConversationService:
     return request.app.state.conversation_service
+
+
+def get_extract_service(request: Request) -> ExtractService:
+    return request.app.state.extract_service
+
+
+def get_idempotency_store(request: Request) -> IdempotencyStore:
+    return request.app.state.idempotency
 
 
 async def rate_limit(

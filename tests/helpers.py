@@ -64,3 +64,16 @@ def parse_sse(raw: str) -> list[tuple[str, dict]]:  # type: ignore[type-arg]
         if name and data is not None:
             events.append((name, json.loads(data)))
     return events
+
+
+async def post_extract(
+    api: httpx.AsyncClient,
+    token: str,
+    text: str,
+    method: str = "json_schema",
+    idempotency_key: str | None = None,
+) -> httpx.Response:
+    headers = bearer(token)
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key
+    return await api.post("/extract", json={"text": text, "method": method}, headers=headers)

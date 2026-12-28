@@ -4,13 +4,17 @@ Reads need `chat:read`; anything that triggers the LLM needs `chat:write` and is
 Another user's conversation is a 404 (never 403).
 """
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi.responses import JSONResponse
 from sse_starlette import EventSourceResponse
 
+from app.config import Settings
 from app.core.deps import (
     AuthUser,
     current_user,
+    get_app_settings,
     get_conversation_service,
+    get_idempotency_store,
     rate_limit,
     require_scope,
 )
@@ -27,6 +31,8 @@ from app.schemas.conversations import (
     MessageOut,
 )
 from app.services.conversations import ConversationService
+from app.services.idempotency import HandlerResult, run_idempotent
+from app.store.base import IdempotencyStore
 
 router = APIRouter(tags=["conversations"])
 
@@ -100,13 +106,16 @@ async def send_message(
     conversation_id: str,
     body: MessageCreate,
     request: Request,
-    response: Response,
+    idempotency_key: str | None = Header(default=None, min_length=1, max_length=255),
     user: AuthUser = Depends(current_user),
     service: ConversationService = Depends(get_conversation_service),
-) -> ConversationReply | EventSourceResponse:
+    store: IdempotencyStore = Depends(get_idempotency_store),
+    settings: Settings = Depends(get_app_settings),
+) -> JSONResponse | EventSourceResponse:
     request_id = request.state.request_id
 
     if body.stream:
+        # Streams ignore Idempotency-Key in v1 (ADR-0010 "Revisit when").
         prepared = await service.prepare_stream(
             user_id=user.id,
             request_id=request_id,
@@ -120,25 +129,42 @@ async def send_message(
             ping=SSE_PING_SECONDS,
         )
 
-    reply = await service.send(
+    async def handler() -> HandlerResult:
+        reply = await service.send(
+            user_id=user.id,
+            request_id=request_id,
+            conversation_id=conversation_id,
+            content=body.content,
+            temperature=body.temperature,
+        )
+        completion = reply.completion
+        out = ConversationReply(
+            id=reply.assistant_message_id,
+            conversation_id=conversation_id,
+            user_message_id=reply.user_message_id,
+            text=completion.text,
+            provider=completion.provider,
+            model=completion.model,
+            temperature=completion.temperature,
+            cached=completion.cached,
+            usage=Usage(
+                input_tokens=completion.input_tokens, output_tokens=completion.output_tokens
+            ),
+            cost_usd=float(completion.cost_usd),
+            latency_ms=completion.latency_ms,
+        )
+        return HandlerResult(
+            body=out.model_dump(by_alias=True, mode="json"),
+            headers={"X-Cache": completion.cache_status},
+        )
+
+    return await run_idempotent(
+        store,
+        settings.idempotency_ttl_seconds,
         user_id=user.id,
-        request_id=request_id,
-        conversation_id=conversation_id,
-        content=body.content,
-        temperature=body.temperature,
-    )
-    completion = reply.completion
-    response.headers["X-Cache"] = completion.cache_status
-    return ConversationReply(
-        id=reply.assistant_message_id,
-        conversation_id=conversation_id,
-        user_message_id=reply.user_message_id,
-        text=completion.text,
-        provider=completion.provider,
-        model=completion.model,
-        temperature=completion.temperature,
-        cached=completion.cached,
-        usage=Usage(input_tokens=completion.input_tokens, output_tokens=completion.output_tokens),
-        cost_usd=float(completion.cost_usd),
-        latency_ms=completion.latency_ms,
+        route=f"conversation:{conversation_id}",
+        key=idempotency_key,
+        request_body=body.model_dump(),
+        handler=handler,
+        response_headers=request.state.ratelimit_headers,
     )
