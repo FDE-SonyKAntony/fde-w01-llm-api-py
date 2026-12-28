@@ -33,7 +33,6 @@ from app.ui.model import (
     short_path,
     summarize_admin,
     summarize_extract,
-    title_from_message,
 )
 
 USERS = ["alice", "viewer", "admin"]
@@ -85,6 +84,8 @@ class Console:
         self.stats = ChatStats()
         self.conversations: dict[str, str] = {}  # id -> label
         self.stream_task: asyncio.Task[None] | None = None
+        self.history = ""  # saved transcript of the selected conversation
+        self.base = ""  # transcript + the turn being sent (live text is appended to it)
 
     # ------------------------------------------------------------------ plumbing
 
@@ -243,11 +244,19 @@ class Console:
         with self.card("3 · CONVERSATION"):
             with ui.row().classes("w-full items-center gap-2 no-wrap"):
                 self.conversation_select = (
-                    ui.select({}, label="conversation (new on first send)", with_input=False)
+                    ui.select({}, label="select a conversation", with_input=False)
+                    .props(INPUT_PROPS)
+                    .classes("grow")
+                    .on_value_change(self.load_history)
+                )
+                ui.button("Reload", on_click=self.load_history).props(BUTTON_PROPS)
+            with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                self.new_title = (
+                    ui.input(placeholder="title for a new conversation (optional)")
                     .props(INPUT_PROPS)
                     .classes("grow")
                 )
-                ui.button("Messages", on_click=self.show_messages).props(BUTTON_PROPS)
+                ui.button("New conversation", on_click=self.new_conversation).props(BUTTON_PROPS)
             self.message_input = (
                 ui.textarea(value="Explain BLDC motors in two sentences.")
                 .props(INPUT_PROPS)
@@ -275,27 +284,46 @@ class Console:
             self.conversations = {c["id"]: conversation_label(c) for c in result.body["items"]}
             self.conversation_select.set_options(self.conversations)
 
-    async def ensure_conversation(self, first_message: str) -> str | None:
-        if self.conversation_select.value:
-            return str(self.conversation_select.value)
-        result = await self.request(
-            "POST", "/conversations", json_body={"title": title_from_message(first_message)}
-        )
+    async def new_conversation(self) -> None:
+        """Create an empty conversation for the logged-in user and select it."""
+        title = (self.new_title.value or "").strip() or None
+        result = await self.request("POST", "/conversations", json_body={"title": title})
         if not self.hint(self.conversation_hint, result) or not isinstance(result.body, dict):
-            return None
+            return
         await self.refresh_conversations()
-        self.conversation_select.set_value(result.body["id"])
-        return str(result.body["id"])
+        self.new_title.set_value("")
+        self.conversation_select.set_value(result.body["id"])  # -> load_history (empty)
+
+    async def load_history(self) -> None:
+        """Show the saved transcript of the selected conversation (oldest first)."""
+        self.history = ""
+        if not self.conversation_select.value:
+            self.reply_area.set_text("")
+            return
+        result = await self.request(
+            "GET", f"/conversations/{self.conversation_select.value}/messages", log=False
+        )
+        if self.hint(self.conversation_hint, result) and isinstance(result.body, dict):
+            lines = []
+            for m in result.body["items"]:
+                suffix = " [stopped]" if m["status"] == "cancelled" else ""
+                lines.append(f"{m['role']}: {m['content']}{suffix}")
+            self.history = "\n".join(lines)
+            self.reply_area.set_text(self.history or "(empty conversation — say something)")
 
     async def send_message(self) -> None:
-        content = self.message_input.value
-        conversation_id = await self.ensure_conversation(content)
-        if conversation_id is None:
+        conversation_id = self.conversation_select.value
+        if not conversation_id:
+            self.conversation_hint.set_text("Create or select a conversation first.")
+            self.conversation_hint.style("color:#f87171")
             return
+        content = self.message_input.value
         path = f"/conversations/{conversation_id}/messages"
         temperature = float(self.temperature.value or 0)
-        self.reply_area.set_text("")
         self.conversation_hint.set_text("")
+        # Show the conversation so far, then this turn as it happens.
+        self.base = f"{self.history}\nuser: {content}\nassistant: ".lstrip("\n")
+        self.reply_area.set_text(self.base)
         if self.stream_box.value:
             await self.stop_stream()
             self.stream_task = asyncio.create_task(self.run_stream(path, content, temperature))
@@ -303,7 +331,10 @@ class Console:
         body = {"content": content, "temperature": temperature}
         result = await self.request("POST", path, json_body=body)
         if self.hint(self.conversation_hint, result) and isinstance(result.body, dict):
-            self.reply_area.set_text(result.body["text"])
+            self.reply_area.set_text(self.base + result.body["text"])
+            await self.load_history()
+        else:
+            self.reply_area.set_text(self.history)
 
     async def run_stream(self, path: str, content: str, temperature: float) -> None:
         """Show tokens as they arrive. Cancelling this task closes the connection, and that IS
@@ -327,7 +358,7 @@ class Console:
                 async for event, data in handle.events():
                     if event == "delta":
                         text += data["text"]
-                        self.reply_area.set_text(text)
+                        self.reply_area.set_text(self.base + text)
                     elif event == "error":
                         self.conversation_hint.set_text(f"stream error: {data.get('error')}")
                         self.conversation_hint.style("color:#f87171")
@@ -340,8 +371,10 @@ class Console:
             if status:
                 self.entries.append(self._stream_entry(path, status, headers, elapsed))
                 self.log_view.refresh()
-        if stopped:
-            self.reply_area.set_text(f"{text} [stopped]")
+        if status == 200:  # the server saved the turn (complete or "[stopped]"): show the truth
+            await self.load_history()
+        elif stopped:
+            self.reply_area.set_text(self.history)
 
     def _stream_entry(self, path: str, status: int, headers: dict[str, str], ms: int) -> LogEntry:
         return LogEntry(
@@ -358,17 +391,6 @@ class Console:
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-
-    async def show_messages(self) -> None:
-        if not self.conversation_select.value:
-            self.conversation_hint.set_text("Pick or create a conversation first.")
-            return
-        result = await self.request(
-            "GET", f"/conversations/{self.conversation_select.value}/messages"
-        )
-        if self.hint(self.conversation_hint, result) and isinstance(result.body, dict):
-            lines = [f"{m['role']}: {m['content']}" for m in result.body["items"]]
-            self.reply_area.set_text("\n".join(lines))
 
     # ------------------------------------------------------------------ 4 · extract
 
